@@ -22,9 +22,18 @@
 
 MONAD_NAMESPACE_BEGIN
 
-// This address is derived from a known key. Consensus will sign all system
-// transactions with this key.
+// Network parameter: the account that signs every system transaction
+// (staking / agent reward / audit / verification). The address is public and
+// identical on every node; the matching private key lives only in the
+// operator's environment file (/etc/meritium/system-sender.env) and is loaded
+// at runtime by the Rust consensus node.
+//
+// M-01 rotation (2026-12-04): the previous system sender pair was committed to
+// the Rust repository and published in git history, so it is revoked and the
+// address below was rotated. This file must stay byte-identical with
+// monad-bft/monad-system-calls/src/lib.rs::SYSTEM_SENDER_ETH_ADDRESS outside of
+// test builds; deploy/scripts/check-system-sender-consistency.sh enforces it.
 inline constexpr Address SYSTEM_SENDER = evmc::literals::parse<evmc::address>(
-    "0x6f49a8F621353f12378d0046E7d7e4b9B249DC9e");
+    "0xc2d01287263ccc540858dbfc5b517fd35833d915");
 
 MONAD_NAMESPACE_END
