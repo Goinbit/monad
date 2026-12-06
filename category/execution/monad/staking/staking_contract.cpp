@@ -1722,7 +1722,7 @@ Result<void> StakingContract::syscall_reward(
         auto const del_reward, checked_sub(raw_reward, commission));
     // 5. update accumulator and unclaimed rewards for this validator pool
     BOOST_OUTCOME_TRY(
-        apply_reward(val_id.value(), SYSTEM_SENDER, del_reward, active_stake));
+        apply_reward(val_id.value(), system_sender_address(), del_reward, active_stake));
 
     // 6. Store the proposer validator id for other contracts to query.
     if constexpr (traits::monad_rev() >= MONAD_FIVE) {

@@ -48,7 +48,8 @@ Result<void> validate_transaction(
             return MonadTransactionError::InsufficientBalanceForFee;
         }
 
-        if (MONAD_UNLIKELY(std::ranges::contains(authorities, SYSTEM_SENDER))) {
+        if (MONAD_UNLIKELY(
+                std::ranges::contains(authorities, system_sender_address()))) {
             return MonadTransactionError::SystemTransactionSenderIsAuthority;
         }
     }

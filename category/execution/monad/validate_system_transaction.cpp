@@ -44,7 +44,7 @@ static_validate_system_transaction(Transaction const &tx, Address const &sender)
         return SystemTransactionError::SystemTxnBeforeFork;
     }
 
-    if (MONAD_UNLIKELY(sender != SYSTEM_SENDER)) {
+    if (MONAD_UNLIKELY(sender != system_sender_address())) {
         return SystemTransactionError::BadSender;
     }
 
