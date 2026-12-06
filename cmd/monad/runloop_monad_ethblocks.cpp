@@ -172,8 +172,12 @@ Result<void> process_monad_block(
     auto const senders_and_authorities =
         combine_senders_and_authorities(senders, recovered_authorities);
 
-    BOOST_OUTCOME_TRY(
-        static_validate_monad_body<traits>(senders, block.transactions));
+    // `block.header.number` is the execution block number, which is exactly
+    // the `seq_num` the Rust reward oracle is keyed on (M-11 B-1: the schedule
+    // is selected by chain id and block number, not by the proposer's word).
+    BOOST_OUTCOME_TRY(static_validate_monad_body<traits>(
+        senders, block.transactions,
+        static_cast<uint64_t>(chain.get_chain_id()), block.header.number));
 
     // Call tracer initialization
     std::vector<std::vector<CallFrame>> call_frames{block.transactions.size()};

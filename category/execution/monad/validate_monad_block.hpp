@@ -50,9 +50,18 @@ template <class MonadConsensusBlockHeader>
 Result<void>
 static_validate_consensus_header(MonadConsensusBlockHeader const &);
 
+// `chain_id` and `block_number` select the Meritium emission schedule this
+// block is checked against (M-11 B-1 / M-12). Both come from consensus data, so
+// every validator computes the same expected reward for the same block.
+//
+// `block_number` is the execution block number, i.e. `Block::header.number`.
+// That is the same quantity the Rust reward builder receives as `seq_num`
+// (see `number: proposed_seq_num.0` in
+// monad-eth-txpool/src/pool/mod.rs), so the two sides halve on the same block.
 template <Traits traits>
 Result<void> static_validate_monad_body(
-    std::span<Address const>, std::span<Transaction const>);
+    std::span<Address const>, std::span<Transaction const>, uint64_t chain_id,
+    uint64_t block_number);
 
 MONAD_NAMESPACE_END
 
