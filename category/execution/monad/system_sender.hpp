@@ -16,9 +16,14 @@
 #pragma once
 
 #include <category/core/config.hpp>
+#include <category/core/hex.hpp>
 #include <category/execution/ethereum/core/address.hpp>
 
 #include <evmc/evmc.hpp>
+
+#include <cstdio>
+#include <cstdlib>
+#include <string_view>
 
 MONAD_NAMESPACE_BEGIN
 
@@ -35,5 +40,58 @@ MONAD_NAMESPACE_BEGIN
 // test builds; deploy/scripts/check-system-sender-consistency.sh enforces it.
 inline constexpr Address SYSTEM_SENDER = evmc::literals::parse<evmc::address>(
     "0xc2d01287263ccc540858dbfc5b517fd35833d915");
+
+// The address this process treats as the system sender.
+//
+// SYSTEM_SENDER above is the network constant and stays the answer for every
+// real deployment. A freshly created chain cannot use it: its key is the
+// operator's, so producing even one block would need that key. Setting
+// MERITIUM_SYSTEM_SENDER_ADDRESS to the address that the Rust node's
+// MERITIUM_SYSTEM_SENDER_PRIV_KEY derives to lets both processes agree on a
+// throwaway key without rebuilding either of them
+// (deploy/scripts/devnet.sh does exactly this).
+//
+// Fail-safe by construction: the address decides which transactions are routed
+// to system execution, so a node with a different value rejects other nodes'
+// blocks instead of accepting a forgery. It never lets anyone mint.
+//
+// A malformed value aborts on first use. Right-aligning a short value (what
+// from_hex does for fixed-size types) would turn a truncated paste into a
+// silently different consensus parameter, so the length is checked exactly.
+inline auto system_sender_address() -> Address const &
+{
+    static Address const address = [] {
+        auto const *const env = std::getenv("MERITIUM_SYSTEM_SENDER_ADDRESS");
+        if (env == nullptr || *env == '\0') {
+            return SYSTEM_SENDER;
+        }
+
+        std::string_view view{env};
+        if (view.size() == 42 && view[0] == '0' &&
+            (view[1] == 'x' || view[1] == 'X')) {
+            view.remove_prefix(2);
+        }
+        if (view.size() != 40) {
+            std::fprintf(
+                stderr,
+                "MERITIUM_SYSTEM_SENDER_ADDRESS=%s is not a 20-byte hex address; "
+                "refusing to start with an ambiguous system sender\n",
+                env);
+            std::abort();
+        }
+
+        auto const parsed = from_hex<Address>(view);
+        if (!parsed.has_value()) {
+            std::fprintf(
+                stderr,
+                "MERITIUM_SYSTEM_SENDER_ADDRESS=%s is not valid hex; refusing to "
+                "start with an ambiguous system sender\n",
+                env);
+            std::abort();
+        }
+        return parsed.value();
+    }();
+    return address;
+}
 
 MONAD_NAMESPACE_END

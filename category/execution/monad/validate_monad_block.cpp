@@ -166,12 +166,12 @@ Result<void> static_validate_monad_body(
     // Find the first user txn.
     auto const first_user_sender = std::find_if_not(
         senders.begin(), senders.end(), [](Address const &sender) {
-            return sender == SYSTEM_SENDER;
+            return sender == system_sender_address();
         });
 
     // No other system txns should come after it.
-    auto const bad_system_sender =
-        std::find(first_user_sender, senders.end(), SYSTEM_SENDER);
+    auto const bad_system_sender = std::find(
+        first_user_sender, senders.end(), system_sender_address());
     if (MONAD_UNLIKELY(bad_system_sender != senders.end())) {
         return MonadBlockError::SystemTransactionNotFirstInBlock;
     }

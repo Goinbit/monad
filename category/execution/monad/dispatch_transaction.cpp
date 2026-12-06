@@ -31,7 +31,7 @@ Result<Receipt> dispatch_transaction(
     boost::fibers::promise<void> &prev, CallTracerBase &call_tracer,
     trace::StateTracer &state_tracer, ChainContext<traits> const &chain_ctx)
 {
-    if (traits::monad_rev() >= MONAD_FOUR && sender == SYSTEM_SENDER) {
+    if (traits::monad_rev() >= MONAD_FOUR && sender == system_sender_address()) {
         // System transactions is a concept used in Monad for consensus to
         // communicate state changes to execution this code handles these in a
         // separate executor.
