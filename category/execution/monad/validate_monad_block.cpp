@@ -327,6 +327,8 @@ Result<void> static_validate_monad_body(
             }
         }
     }
+
+    return outcome::success();
 }
 
 EXPLICIT_MONAD_TRAITS(static_validate_monad_body);
