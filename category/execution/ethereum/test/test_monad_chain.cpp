@@ -64,6 +64,12 @@ TEST(MonadChain, MeritiumChainIds)
     EXPECT_EQ(MonadMainnet{}.get_chain_id(), MERITIUM_MAINNET_CHAIN_ID);
     EXPECT_EQ(MonadTestnet{}.get_chain_id(), MERITIUM_TESTNET_CHAIN_ID);
     EXPECT_EQ(MonadDevnet{}.get_chain_id(), MERITIUM_DEVNET_CHAIN_ID);
+
+    // A devnet that reports the testnet id cannot use the devnet-only chain
+    // config override, so it can never be made to cross an epoch boundary in a
+    // test. They were both 20'260'401 until 2026-12-09, which is why M-06 had
+    // no runtime evidence.
+    EXPECT_NE(MERITIUM_DEVNET_CHAIN_ID, MERITIUM_TESTNET_CHAIN_ID);
 }
 
 TYPED_TEST(TraitsTest, Genesis)
