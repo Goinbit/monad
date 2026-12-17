@@ -75,10 +75,14 @@ inline constexpr uint64_t AGENT_PRECOMPILE_ADDRESS = 0x0101;
 // `[meritium].*` in node.toml — nodes that disagreed would diverge silently
 // instead of failing to start.
 //
-// Value: first contract deployed by the devnet registry deployer
-// (`deploy/config/devnet/registry-deployer.key`, Anvil key #2, nonce 0):
+// Value: first contract deployed by Anvil key #2 (0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC,
+// funded in the devnet genesis alloc) at nonce 0:
 //   cast compute-address --nonce 0 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC
 //   -> 0x663F3ad617193148711d28f5334eE4Ed07016602
+// NOTE: deploy/config/devnet/registry-deployer.key is Anvil key #1 (0x7099...8C8),
+// used for ValidatorRegistry at 0x8464135c8F25Da09e49BC8782676a84730C318bC;
+// it is NOT the AgentRegistry deployer. The devnet E2E script must add/use a
+// key #2 file (public Anvil test key only).
 // Mainnet genesis must deploy AgentRegistry at this same address (or change
 // this constant before genesis; it cannot be changed afterwards).
 inline constexpr Address AGENT_REGISTRY_ADDRESS{
