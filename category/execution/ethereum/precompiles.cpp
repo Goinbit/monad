@@ -19,7 +19,6 @@
 #include <category/core/likely.h>
 #include <category/execution/ethereum/core/address.hpp>
 #include <category/execution/ethereum/precompiles.hpp>
-#include <category/execution/ethereum/precompiles_agent.hpp>
 #include <category/execution/ethereum/state3/state.hpp>
 #include <category/vm/evm/explicit_traits.hpp>
 #include <silkpre/precompile.h>
@@ -109,13 +108,11 @@ std::optional<PrecompiledContract> resolve_precompile(Address const &address)
         CASE(0x0100, p256_verify_gas_cost, p256_verify_execute);
     }
 
-    // Meritium Agent precompile (M4/M5). Always active: Agent identity
-    // lookup is Meritium-native, not a hard-fork gate — unlike 0x0100 above,
-    // so it is observable in every test traits configuration.
-    CASE(
-        meritium::AGENT_PRECOMPILE_ADDRESS,
-        meritium::agent_gas_cost,
-        meritium::agent_execute);
+    // Meritium Agent precompile (0x0101) is deliberately NOT here: it needs
+    // a storage view of AgentRegistry, and this stateless table only hands
+    // out `(byte_string_view) -> result` callables. It is dispatched from
+    // `monad_precompiles.cpp`, which owns `State &` (same place the staking
+    // precompile is wired). See M-13 / precompiles_agent.hpp.
 
 #undef CASE
 

@@ -11,15 +11,27 @@
 //   - selector-based gas metering
 //   - selector-based dispatch in agent_execute
 //   - input length validation
-//   - table-backed lookups (M5): missing agents resolve to the zero word
+//   - AgentRegistry.sol storage reads (M-13 option D)
+//
+// Since 2026-12-17 the precompile answers from `AgentRegistry` contract
+// storage through an `AgentStorageReader`, not from the process-local
+// `AgentStateTable`. These tests build the same storage words Solidity
+// produces — mapping slots are recomputed here from the layout constants with
+// their own keccak/add code, so a wrong offset in `precompiles_agent.cpp`
+// cannot pass by agreeing with itself.
 
 #include <category/core/byte_string.hpp>
+#include <category/core/bytes.hpp>
+#include <category/core/int.hpp>
 #include <category/core/keccak.hpp>
 #include <category/execution/ethereum/agent_state.hpp>
 #include <category/execution/ethereum/precompiles.hpp>
 #include <category/execution/ethereum/precompiles_agent.hpp>
+#include <category/vm/evm/traits.hpp>
 
 #include <evmc/evmc.h>
+
+#include <intx/intx.hpp>
 
 #include <gtest/gtest.h>
 
@@ -27,18 +39,21 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 using namespace monad;
-using monad::meritium::AgentStateTable;
-using monad::meritium::AgentTier;
 using monad::meritium::ABI_WORD;
 using monad::meritium::AGENT_INVALID_SELECTOR_GAS;
 using monad::meritium::AGENT_IS_REGISTERED_GAS;
 using monad::meritium::AGENT_LOOKUP_GAS;
 using monad::meritium::AGENT_PRECOMPILE_ADDRESS;
+using monad::meritium::AGENT_REGISTRY_ADDRESS;
+using monad::meritium::AGENT_REGISTRY_SLOT_AGENTS;
+using monad::meritium::AGENT_REGISTRY_SLOT_WALLET_TO_AGENT;
 using monad::meritium::AGENT_REPUTATION_GAS;
 using monad::meritium::AGENT_TIER_GAS;
 using monad::meritium::AGENT_VERIFY_GAS;
+using monad::meritium::AgentStorageReader;
 using monad::meritium::INPUT_SINGLE_ARG;
 using monad::meritium::INPUT_VERIFY_AGENT;
 using monad::meritium::SELECTOR_BYTES;
@@ -48,7 +63,6 @@ using monad::meritium::SELECTOR_GET_REPUTATION;
 using monad::meritium::SELECTOR_GET_WALLET;
 using monad::meritium::SELECTOR_IS_REGISTERED;
 using monad::meritium::SELECTOR_VERIFY_AGENT;
-using monad::meritium::ScopedAgentStateTableContext;
 
 namespace {
 
@@ -84,17 +98,167 @@ void free_output(PrecompileResult const &r) noexcept
     }
 }
 
-PrecompileResult execute_with_table_context(
-    byte_string_view const input, AgentStateTable &table)
+// ---------------------------------------------------------------------------
+// Slot-map storage reader
+// ---------------------------------------------------------------------------
+
+// In-memory `AgentStorageReader`. Linear scan is fine: these tests write at
+// most a dozen slots.
+class MapStorageReader final : public AgentStorageReader
 {
-    ScopedAgentStateTableContext const ctx{table};
-    return monad::meritium::agent_execute(input);
+public:
+    struct Entry
+    {
+        Address account;
+        bytes32_t key;
+        bytes32_t value;
+    };
+
+    std::vector<Entry> entries;
+
+    bytes32_t
+    read_storage(Address const &account, bytes32_t const &key) override
+    {
+        for (auto const &e : entries) {
+            if (std::memcmp(e.account.bytes, account.bytes, 20) == 0 &&
+                std::memcmp(e.key.bytes, key.bytes, 32) == 0) {
+                return e.value;
+            }
+        }
+        return bytes32_t{};
+    }
+};
+
+bytes32_t test_slot_word(uint64_t const slot)
+{
+    bytes32_t out{};
+    for (size_t i = 0; i < 8; ++i) {
+        out.bytes[31 - i] = static_cast<uint8_t>((slot >> (8 * i)) & 0xff);
+    }
+    return out;
 }
 
-PrecompileResult execute_with_fresh_table(byte_string_view const input)
+bytes32_t test_add_offset(bytes32_t const &base, uint64_t const offset)
 {
-    AgentStateTable table;
-    return execute_with_table_context(input, table);
+    uint256_t const sum = intx::be::load<uint256_t>(base) +
+                          intx::be::load<uint256_t>(test_slot_word(offset));
+    return intx::be::store<bytes32_t>(sum);
+}
+
+bytes32_t test_mapping_slot(uint64_t const slot, bytes32_t const &key)
+{
+    std::array<uint8_t, 64> buf{};
+    std::memcpy(buf.data(), key.bytes, 32);
+    auto const slot_word = test_slot_word(slot);
+    std::memcpy(buf.data() + 32, slot_word.bytes, 32);
+    auto const hash = keccak256(byte_string_view{buf.data(), buf.size()});
+    bytes32_t out{};
+    std::memcpy(out.bytes, hash.bytes, 32);
+    return out;
+}
+
+bytes32_t address_word(Address const &wallet)
+{
+    bytes32_t out{};
+    std::memcpy(out.bytes + 12, wallet.bytes, 20);
+    return out;
+}
+
+// Write one Agent the way `AgentRegistry.registerAgent` lays it out.
+void put_agent(
+    MapStorageReader &reader, bytes32_t const &agent_id, Address const &wallet,
+    uint8_t const tier, uint16_t const reputation, bool const active = true)
+{
+    auto const base =
+        test_mapping_slot(AGENT_REGISTRY_SLOT_AGENTS, agent_id);
+
+    // AgentInfo.agentId (struct base + 0)
+    reader.entries.push_back(
+        {AGENT_REGISTRY_ADDRESS, base, agent_id});
+
+    // AgentInfo.masterWallet | tier (struct base + 1, packed)
+    bytes32_t packed{};
+    std::memcpy(packed.bytes + 12, wallet.bytes, 20);
+    packed.bytes[11] = tier;
+    reader.entries.push_back(
+        {AGENT_REGISTRY_ADDRESS, test_add_offset(base, 1), packed});
+
+    // AgentInfo.reputation (struct base + 2, uint256 right-aligned)
+    bytes32_t rep{};
+    rep.bytes[30] = static_cast<uint8_t>(reputation >> 8);
+    rep.bytes[31] = static_cast<uint8_t>(reputation & 0xff);
+    reader.entries.push_back(
+        {AGENT_REGISTRY_ADDRESS, test_add_offset(base, 2), rep});
+
+    // AgentInfo.stakedAmount (struct base + 3) — not read by the precompile.
+
+    // AgentInfo.registeredAt | isActive (struct base + 4, packed)
+    bytes32_t registration{};
+    uint64_t const registered_at = 1'700'000'000ull;
+    for (size_t i = 0; i < 8; ++i) {
+        registration.bytes[31 - i] =
+            static_cast<uint8_t>((registered_at >> (8 * i)) & 0xff);
+    }
+    registration.bytes[23] = active ? 1 : 0;
+    reader.entries.push_back(
+        {AGENT_REGISTRY_ADDRESS, test_add_offset(base, 4), registration});
+
+    // _walletToAgent[wallet] = agentId
+    reader.entries.push_back(
+        {AGENT_REGISTRY_ADDRESS,
+         test_mapping_slot(
+             AGENT_REGISTRY_SLOT_WALLET_TO_AGENT, address_word(wallet)),
+         agent_id});
+}
+
+PrecompileResult execute_with_reader(
+    byte_string_view const input, AgentStorageReader &reader)
+{
+    return monad::meritium::agent_execute(input, reader);
+}
+
+PrecompileResult execute_with_empty_registry(byte_string_view const input)
+{
+    MapStorageReader reader;
+    return execute_with_reader(input, reader);
+}
+
+// Build verifyAgent(bytes32 id, address wallet) input.
+byte_string make_verify_input(bytes32_t const &id, Address const &wallet)
+{
+    byte_string out = make_input(SELECTOR_VERIFY_AGENT, 0);
+    out.append(id.bytes, id.bytes + 32);
+    // address is left-padded to 32 bytes in ABI
+    out.append(12, uint8_t{0});
+    out.append(wallet.bytes, wallet.bytes + 20);
+    return out;
+}
+
+// Build single-bytes32-arg selector input.
+byte_string make_id_input(uint32_t const selector, bytes32_t const &id)
+{
+    byte_string out = make_input(selector, 0);
+    out.append(id.bytes, id.bytes + 32);
+    return out;
+}
+
+// Build single-address-arg selector input.
+byte_string make_addr_input(uint32_t const selector, Address const &wallet)
+{
+    byte_string out = make_input(selector, 0);
+    out.append(12, uint8_t{0});
+    out.append(wallet.bytes, wallet.bytes + 20);
+    return out;
+}
+
+// Read a uint N-byte big-endian right-aligned value from a 32-byte ABI word.
+uint64_t read_uint_abi(uint8_t const *word, size_t n)
+{
+    uint64_t v = 0;
+    for (size_t i = 0; i < n; ++i) {
+        v = (v << 8) | word[ABI_WORD - n + i];
+    }
+    return v;
 }
 
 } // namespace
@@ -115,29 +279,24 @@ TEST(AgentPrecompile, SelectorsAreRealKeccak256)
 
 TEST(AgentPrecompile, RegisteredAtProtocolAddress)
 {
-    using Traits = monad::EvmTraits<EVMC_PRAGUE>;
+    // 0x0101 is a Monad-chain precompile (state-aware), never an Ethereum one:
+    // it is dispatched from monad_precompiles.cpp, not the eth table.
+    using MonadTraits = monad::MonadTraits<MONAD_NEXT>;
+    using EthTraits = monad::EvmTraits<EVMC_PRAGUE>;
     EXPECT_EQ(AGENT_PRECOMPILE_ADDRESS, 0x0101u);
-    EXPECT_TRUE(is_precompile<Traits>(Address{0x0101}));
-    EXPECT_FALSE(is_precompile<Traits>(Address{0x0201}));
+    EXPECT_TRUE(is_precompile<MonadTraits>(Address{0x0101}));
+    EXPECT_FALSE(is_precompile<MonadTraits>(Address{0x0201}));
+    EXPECT_FALSE(is_precompile<EthTraits>(Address{0x0101}));
 
-    AgentStateTable table;
-    ScopedAgentStateTableContext const ctx{table};
+    // An empty registry answers the zero word (never the caller's argument).
     auto const input = make_input(SELECTOR_GET_AGENT_ID, ABI_WORD);
-    evmc_message const msg{
-        .gas = 10'000,
-        .input_data = input.data(),
-        .input_size = input.size(),
-        .code_address = Address{0x0101},
-    };
-    auto const result = check_call_eth_precompile<Traits>(msg);
-    ASSERT_TRUE(result.has_value());
-    EXPECT_EQ(result->status_code, EVMC_SUCCESS);
-    EXPECT_EQ(
-        result->gas_left, static_cast<int64_t>(10'000 - AGENT_LOOKUP_GAS));
-    ASSERT_EQ(result->output_size, ABI_WORD);
-    for (size_t i = 0; i < result->output_size; ++i) {
-        EXPECT_EQ(result->output_data[i], 0);
+    auto const result = execute_with_empty_registry(input);
+    EXPECT_EQ(result.status_code, EVMC_SUCCESS);
+    EXPECT_EQ(result.output_size, ABI_WORD);
+    for (size_t i = 0; i < result.output_size; ++i) {
+        EXPECT_EQ(result.obuf[i], 0);
     }
+    free_output(result);
 }
 
 // ============================================================================
@@ -203,40 +362,33 @@ TEST(AgentPrecompile, GasSelectorTooShort)
 }
 
 // ============================================================================
-// Execute: happy path — M4 stub returns 32 bytes of zeros.
+// Empty-registry behaviour (unregistered lookups resolve to the zero word)
 // ============================================================================
 
 TEST(AgentPrecompile, ExecuteVerifyAgentReturnsZeroWord)
 {
     auto const input = make_input(SELECTOR_VERIFY_AGENT, 2 * ABI_WORD);
-    auto const result = execute_with_fresh_table(input);
-
+    auto const result = execute_with_empty_registry(input);
     ASSERT_EQ(result.status_code, EVMC_SUCCESS);
     ASSERT_EQ(result.output_size, ABI_WORD);
-    ASSERT_NE(result.obuf, nullptr);
     for (size_t i = 0; i < ABI_WORD; ++i) {
-        EXPECT_EQ(result.obuf[i], 0)
-            << "byte " << i << " should be zero (unregistered)";
+        EXPECT_EQ(result.obuf[i], 0);
     }
     free_output(result);
 }
 
 TEST(AgentPrecompile, ExecuteSingleArgSelectorsReturnZeroWord)
 {
-    uint32_t const selectors[] = {
-        SELECTOR_GET_AGENT_ID,
-        SELECTOR_GET_WALLET,
-        SELECTOR_IS_REGISTERED,
-        SELECTOR_GET_AGENT_TIER,
-        SELECTOR_GET_REPUTATION,
-    };
-    for (uint32_t const sel : selectors) {
-        auto const input = make_input(sel, ABI_WORD);
-        auto const result = execute_with_fresh_table(input);
-        ASSERT_EQ(result.status_code, EVMC_SUCCESS)
-            << "selector 0x" << std::hex << sel;
+    for (uint32_t const selector :
+         {SELECTOR_GET_AGENT_ID,
+          SELECTOR_GET_WALLET,
+          SELECTOR_IS_REGISTERED,
+          SELECTOR_GET_AGENT_TIER,
+          SELECTOR_GET_REPUTATION}) {
+        auto const input = make_input(selector, ABI_WORD);
+        auto const result = execute_with_empty_registry(input);
+        ASSERT_EQ(result.status_code, EVMC_SUCCESS);
         ASSERT_EQ(result.output_size, ABI_WORD);
-        ASSERT_NE(result.obuf, nullptr);
         for (size_t i = 0; i < ABI_WORD; ++i) {
             EXPECT_EQ(result.obuf[i], 0);
         }
@@ -244,14 +396,10 @@ TEST(AgentPrecompile, ExecuteSingleArgSelectorsReturnZeroWord)
     }
 }
 
-// ============================================================================
-// Execute: input validation
-// ============================================================================
-
 TEST(AgentPrecompile, ExecuteEmptyInputFails)
 {
     byte_string const empty;
-    auto const result = execute_with_fresh_table(empty);
+    auto const result = execute_with_empty_registry(empty);
     EXPECT_EQ(result.status_code, EVMC_PRECOMPILE_FAILURE);
     EXPECT_EQ(result.obuf, nullptr);
     EXPECT_EQ(result.output_size, 0u);
@@ -259,32 +407,31 @@ TEST(AgentPrecompile, ExecuteEmptyInputFails)
 
 TEST(AgentPrecompile, ExecuteSelectorOnlyFails)
 {
-    // Only 4 bytes — selector with no ABI args.
-    auto const input = make_input(SELECTOR_GET_AGENT_ID, 0);
-    auto const result = execute_with_fresh_table(input);
+    auto const input = make_input(SELECTOR_IS_REGISTERED, 0);
+    auto const result = execute_with_empty_registry(input);
     EXPECT_EQ(result.status_code, EVMC_PRECOMPILE_FAILURE);
-    free_output(result);
+    EXPECT_EQ(result.obuf, nullptr);
+    EXPECT_EQ(result.output_size, 0u);
 }
 
 TEST(AgentPrecompile, ExecuteVerifyAgentTruncatedFails)
 {
-    // verifyAgent needs 4 + 2*32 bytes; supply only 4 + 32.
     auto const input = make_input(SELECTOR_VERIFY_AGENT, ABI_WORD);
-    auto const result = execute_with_fresh_table(input);
+    auto const result = execute_with_empty_registry(input);
     EXPECT_EQ(result.status_code, EVMC_PRECOMPILE_FAILURE);
-    free_output(result);
 }
 
 TEST(AgentPrecompile, ExecuteUnknownSelectorFails)
 {
-    auto const input = make_input(0xDEADBEEF, ABI_WORD);
-    auto const result = execute_with_fresh_table(input);
+    auto const input = make_input(0xDEADBEEF, 2 * ABI_WORD);
+    auto const result = execute_with_empty_registry(input);
     EXPECT_EQ(result.status_code, EVMC_PRECOMPILE_FAILURE);
-    free_output(result);
 }
 
-TEST(AgentPrecompile, ExecuteWithoutScopedContextFails)
+TEST(AgentPrecompile, LegacyTablePathWithoutScopedContextFails)
 {
+    // Transitional path (no AgentRegistry bytecode): still backed by
+    // AgentStateTable and still fails loudly when no table is bound.
     auto const input = make_input(SELECTOR_GET_AGENT_ID, ABI_WORD);
     auto const result = monad::meritium::agent_execute(input);
     EXPECT_EQ(result.status_code, EVMC_PRECOMPILE_FAILURE);
@@ -318,96 +465,55 @@ TEST(AgentPrecompile, GasConstantsMatchRust)
 }
 
 // ============================================================================
-// State-backed tests (M5): precompile reads from a scoped AgentStateTable.
+// Registry-backed tests: the precompile answers from AgentRegistry storage.
 // ============================================================================
 
-namespace {
-
-// Fixture that pre-populates the AgentStateTable with 3 known agents.
-class AgentPrecompileWithState : public ::testing::Test
+class AgentPrecompileWithRegistry : public ::testing::Test
 {
 protected:
-    AgentStateTable table_{};
+    MapStorageReader reader_{};
 
-    // Fixed test vectors — mirrored in expected outputs below.
     bytes32_t id_alice_{};
     Address wallet_alice_{};
     bytes32_t id_bob_{};
     Address wallet_bob_{};
     bytes32_t id_carol_{};
     Address wallet_carol_{};
+    bytes32_t id_dave_{};
+    Address wallet_dave_{};
+    bytes32_t id_erin_{};
+    Address wallet_erin_{};
 
     void SetUp() override
     {
-        table_.clear();
-
-        // Alice: Tier2, reputation 450
         std::memset(id_alice_.bytes, 0xAA, 32);
         std::memset(wallet_alice_.bytes, 0x11, 20);
-        // Bob: Tier4, reputation 800
         std::memset(id_bob_.bytes, 0xBB, 32);
         std::memset(wallet_bob_.bytes, 0x22, 20);
-        // Carol: Tier1, reputation 50
         std::memset(id_carol_.bytes, 0xCC, 32);
         std::memset(wallet_carol_.bytes, 0x33, 20);
+        std::memset(id_dave_.bytes, 0xDD, 32);
+        std::memset(wallet_dave_.bytes, 0x44, 20);
+        std::memset(id_erin_.bytes, 0xE1, 32);
+        std::memset(wallet_erin_.bytes, 0x55, 20);
 
-        auto &tbl = table_;
-        tbl.register_agent(id_alice_, wallet_alice_, AgentTier::Tier2, 450);
-        tbl.register_agent(id_bob_, wallet_bob_, AgentTier::Tier4, 800);
-        tbl.register_agent(id_carol_, wallet_carol_, AgentTier::Tier1, 50);
-    }
-
-    void TearDown() override
-    {
-        table_.clear();
-    }
-
-    // Build verifyAgent(bytes32 id, address wallet) input.
-    byte_string make_verify_input(
-        bytes32_t const &id, Address const &wallet) const
-    {
-        byte_string out = make_input(SELECTOR_VERIFY_AGENT, 0);
-        out.append(id.bytes, id.bytes + 32);
-        // address is left-padded to 32 bytes in ABI
-        out.append(12, uint8_t{0});
-        out.append(wallet.bytes, wallet.bytes + 20);
-        return out;
-    }
-
-    // Build single-bytes32-arg selector input.
-    byte_string make_id_input(uint32_t selector, bytes32_t const &id) const
-    {
-        byte_string out = make_input(selector, 0);
-        out.append(id.bytes, id.bytes + 32);
-        return out;
-    }
-
-    // Build single-address-arg selector input.
-    byte_string make_addr_input(uint32_t selector, Address const &wallet) const
-    {
-        byte_string out = make_input(selector, 0);
-        out.append(12, uint8_t{0});
-        out.append(wallet.bytes, wallet.bytes + 20);
-        return out;
+        // Alice: Tier2, reputation 450
+        put_agent(reader_, id_alice_, wallet_alice_, 2, 450);
+        // Bob: Tier4, reputation 800
+        put_agent(reader_, id_bob_, wallet_bob_, 4, 800);
+        // Carol: Tier1, reputation 50
+        put_agent(reader_, id_carol_, wallet_carol_, 1, 50);
+        // Dave: deactivated after registration
+        put_agent(reader_, id_dave_, wallet_dave_, 3, 300, false);
+        // Erin: registered with the reputation boundary value
+        put_agent(reader_, id_erin_, wallet_erin_, 4, 1000);
     }
 };
 
-// Read a uint N-byte big-endian right-aligned value from a 32-byte ABI word.
-uint64_t read_uint_abi(uint8_t const *word, size_t n)
-{
-    uint64_t v = 0;
-    for (size_t i = 0; i < n; ++i) {
-        v = (v << 8) | word[ABI_WORD - n + i];
-    }
-    return v;
-}
-
-} // namespace
-
-TEST_F(AgentPrecompileWithState, VerifyAgentMatchingBindingReturnsTrue)
+TEST_F(AgentPrecompileWithRegistry, VerifyAgentMatchingBindingReturnsTrue)
 {
     auto const input = make_verify_input(id_alice_, wallet_alice_);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     ASSERT_EQ(r.output_size, ABI_WORD);
     EXPECT_EQ(r.obuf[31], 1); // true
@@ -417,43 +523,52 @@ TEST_F(AgentPrecompileWithState, VerifyAgentMatchingBindingReturnsTrue)
     free_output(r);
 }
 
-TEST_F(AgentPrecompileWithState, VerifyAgentWrongWalletReturnsFalse)
+TEST_F(AgentPrecompileWithRegistry, VerifyAgentWrongWalletReturnsFalse)
 {
     auto const input = make_verify_input(id_alice_, wallet_bob_);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     ASSERT_EQ(r.output_size, ABI_WORD);
     EXPECT_EQ(r.obuf[31], 0);
     free_output(r);
 }
 
-TEST_F(AgentPrecompileWithState, VerifyAgentUnregisteredReturnsFalse)
+TEST_F(AgentPrecompileWithRegistry, VerifyAgentUnregisteredReturnsFalse)
 {
     bytes32_t id_unknown{};
     std::memset(id_unknown.bytes, 0xEE, 32);
     auto const input = make_verify_input(id_unknown, wallet_alice_);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     EXPECT_EQ(r.obuf[31], 0);
     free_output(r);
 }
 
-TEST_F(AgentPrecompileWithState, GetAgentIdReturnsBinding)
+TEST_F(AgentPrecompileWithRegistry, VerifyAgentDeactivatedReturnsFalse)
+{
+    auto const input = make_verify_input(id_dave_, wallet_dave_);
+    auto const r = execute_with_reader(input, reader_);
+    ASSERT_EQ(r.status_code, EVMC_SUCCESS);
+    EXPECT_EQ(r.obuf[31], 0);
+    free_output(r);
+}
+
+TEST_F(AgentPrecompileWithRegistry, GetAgentIdReturnsBinding)
 {
     auto const input = make_addr_input(SELECTOR_GET_AGENT_ID, wallet_bob_);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     ASSERT_EQ(r.output_size, ABI_WORD);
     EXPECT_EQ(std::memcmp(r.obuf, id_bob_.bytes, 32), 0);
     free_output(r);
 }
 
-TEST_F(AgentPrecompileWithState, GetAgentIdUnknownWalletReturnsZero)
+TEST_F(AgentPrecompileWithRegistry, GetAgentIdUnknownWalletReturnsZero)
 {
     Address unknown{};
     std::memset(unknown.bytes, 0xEE, 20);
     auto const input = make_addr_input(SELECTOR_GET_AGENT_ID, unknown);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     for (size_t i = 0; i < ABI_WORD; ++i) {
         EXPECT_EQ(r.obuf[i], 0);
@@ -461,10 +576,21 @@ TEST_F(AgentPrecompileWithState, GetAgentIdUnknownWalletReturnsZero)
     free_output(r);
 }
 
-TEST_F(AgentPrecompileWithState, GetWalletReturnsLeftPaddedAddress)
+TEST_F(AgentPrecompileWithRegistry, GetAgentIdDeactivatedReturnsZero)
+{
+    auto const input = make_addr_input(SELECTOR_GET_AGENT_ID, wallet_dave_);
+    auto const r = execute_with_reader(input, reader_);
+    ASSERT_EQ(r.status_code, EVMC_SUCCESS);
+    for (size_t i = 0; i < ABI_WORD; ++i) {
+        EXPECT_EQ(r.obuf[i], 0);
+    }
+    free_output(r);
+}
+
+TEST_F(AgentPrecompileWithRegistry, GetWalletReturnsLeftPaddedAddress)
 {
     auto const input = make_id_input(SELECTOR_GET_WALLET, id_carol_);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     ASSERT_EQ(r.output_size, ABI_WORD);
     // First 12 bytes should be zero-padding.
@@ -476,62 +602,108 @@ TEST_F(AgentPrecompileWithState, GetWalletReturnsLeftPaddedAddress)
     free_output(r);
 }
 
-TEST_F(AgentPrecompileWithState, IsRegisteredTrueForKnownAgent)
+TEST_F(AgentPrecompileWithRegistry, IsRegisteredTrueForKnownAgent)
 {
     auto const input = make_id_input(SELECTOR_IS_REGISTERED, id_alice_);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     EXPECT_EQ(r.obuf[31], 1);
     free_output(r);
 }
 
-TEST_F(AgentPrecompileWithState, IsRegisteredFalseForUnknownAgent)
+TEST_F(AgentPrecompileWithRegistry, IsRegisteredFalseForUnknownAgent)
 {
     bytes32_t id_unknown{};
     std::memset(id_unknown.bytes, 0xEE, 32);
     auto const input = make_id_input(SELECTOR_IS_REGISTERED, id_unknown);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     EXPECT_EQ(r.obuf[31], 0);
     free_output(r);
 }
 
-TEST_F(AgentPrecompileWithState, GetAgentTierReturnsTierEnumValue)
+TEST_F(AgentPrecompileWithRegistry, IsRegisteredFalseForDeactivatedAgent)
+{
+    auto const input = make_id_input(SELECTOR_IS_REGISTERED, id_dave_);
+    auto const r = execute_with_reader(input, reader_);
+    ASSERT_EQ(r.status_code, EVMC_SUCCESS);
+    EXPECT_EQ(r.obuf[31], 0);
+    free_output(r);
+}
+
+TEST_F(AgentPrecompileWithRegistry, GetAgentTierReturnsTierValue)
 {
     auto const input = make_id_input(SELECTOR_GET_AGENT_TIER, id_bob_);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     EXPECT_EQ(read_uint_abi(r.obuf, 1), 4u); // Tier4
     free_output(r);
 }
 
-TEST_F(AgentPrecompileWithState, GetAgentTierUnknownReturnsZero)
+TEST_F(AgentPrecompileWithRegistry, GetAgentTierUnknownReturnsZero)
 {
     bytes32_t id_unknown{};
     std::memset(id_unknown.bytes, 0xEE, 32);
     auto const input = make_id_input(SELECTOR_GET_AGENT_TIER, id_unknown);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     EXPECT_EQ(read_uint_abi(r.obuf, 1), 0u);
     free_output(r);
 }
 
-TEST_F(AgentPrecompileWithState, GetReputationReturnsUint16)
+TEST_F(AgentPrecompileWithRegistry, GetReputationReturnsUint16)
 {
     auto const input = make_id_input(SELECTOR_GET_REPUTATION, id_alice_);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     EXPECT_EQ(read_uint_abi(r.obuf, 2), 450u);
     free_output(r);
 }
 
-TEST_F(AgentPrecompileWithState, GetReputationUnknownReturnsZero)
+TEST_F(AgentPrecompileWithRegistry, GetReputationReadsLow16BitsOfUint256)
+{
+    auto const input = make_id_input(SELECTOR_GET_REPUTATION, id_erin_);
+    auto const r = execute_with_reader(input, reader_);
+    ASSERT_EQ(r.status_code, EVMC_SUCCESS);
+    EXPECT_EQ(read_uint_abi(r.obuf, 2), 1000u);
+    free_output(r);
+}
+
+TEST_F(AgentPrecompileWithRegistry, GetReputationUnknownReturnsZero)
 {
     bytes32_t id_unknown{};
     std::memset(id_unknown.bytes, 0xEE, 32);
     auto const input = make_id_input(SELECTOR_GET_REPUTATION, id_unknown);
-    auto const r = execute_with_table_context(input, table_);
+    auto const r = execute_with_reader(input, reader_);
     ASSERT_EQ(r.status_code, EVMC_SUCCESS);
     EXPECT_EQ(read_uint_abi(r.obuf, 2), 0u);
+    free_output(r);
+}
+
+TEST_F(AgentPrecompileWithRegistry, GetReputationDeactivatedReturnsZero)
+{
+    auto const input = make_id_input(SELECTOR_GET_REPUTATION, id_dave_);
+    auto const r = execute_with_reader(input, reader_);
+    ASSERT_EQ(r.status_code, EVMC_SUCCESS);
+    EXPECT_EQ(read_uint_abi(r.obuf, 2), 0u);
+    free_output(r);
+}
+
+TEST_F(AgentPrecompileWithRegistry, ReadsOnlyFromRegistryAccount)
+{
+    // Same slots written at a different account must not be visible: the
+    // reader is called with AGENT_REGISTRY_ADDRESS, never a caller-supplied
+    // address.
+    MapStorageReader other{};
+    put_agent(other, id_alice_, wallet_alice_, 2, 450);
+    Address elsewhere{};
+    std::memset(elsewhere.bytes, 0x99, 20);
+    for (auto &e : other.entries) {
+        std::memcpy(e.account.bytes, elsewhere.bytes, 20);
+    }
+    auto const input = make_id_input(SELECTOR_GET_AGENT_TIER, id_alice_);
+    auto const r = execute_with_reader(input, other);
+    ASSERT_EQ(r.status_code, EVMC_SUCCESS);
+    EXPECT_EQ(read_uint_abi(r.obuf, 1), 0u);
     free_output(r);
 }
