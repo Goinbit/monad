@@ -281,12 +281,12 @@ TEST(AgentPrecompile, RegisteredAtProtocolAddress)
 {
     // 0x0101 is a Monad-chain precompile (state-aware), never an Ethereum one:
     // it is dispatched from monad_precompiles.cpp, not the eth table.
-    using MonadTraits = monad::MonadTraits<MONAD_NEXT>;
-    using EthTraits = monad::EvmTraits<EVMC_PRAGUE>;
+    using MonadNextTraits = monad::MonadTraits<MONAD_NEXT>;
+    using EthPragueTraits = monad::EvmTraits<EVMC_PRAGUE>;
     EXPECT_EQ(AGENT_PRECOMPILE_ADDRESS, 0x0101u);
-    EXPECT_TRUE(is_precompile<MonadTraits>(Address{0x0101}));
-    EXPECT_FALSE(is_precompile<MonadTraits>(Address{0x0201}));
-    EXPECT_FALSE(is_precompile<EthTraits>(Address{0x0101}));
+    EXPECT_TRUE(is_precompile<MonadNextTraits>(Address{0x0101}));
+    EXPECT_FALSE(is_precompile<MonadNextTraits>(Address{0x0201}));
+    EXPECT_FALSE(is_precompile<EthPragueTraits>(Address{0x0101}));
 
     // An empty registry answers the zero word (never the caller's argument).
     auto const input = make_input(SELECTOR_GET_AGENT_ID, ABI_WORD);

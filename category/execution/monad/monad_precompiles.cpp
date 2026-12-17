@@ -67,7 +67,7 @@ check_call_agent_precompile(State &state, evmc_message const &msg)
     // TRANSITIONAL: while no AgentRegistry bytecode exists at the protocol
     // address (devnet static registration fixture), keep answering from the
     // process-local AgentStateTable. Removed together with `0x1004`.
-    meritium::PrecompileResult result{
+    PrecompileResult result{
         .status_code = EVMC_PRECOMPILE_FAILURE,
         .obuf = nullptr,
         .output_size = 0,
