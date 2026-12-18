@@ -64,21 +64,8 @@ check_call_agent_precompile(State &state, evmc_message const &msg)
         return evmc::Result{evmc_status_code::EVMC_OUT_OF_GAS};
     }
 
-    // TRANSITIONAL: while no AgentRegistry bytecode exists at the protocol
-    // address (devnet static registration fixture), keep answering from the
-    // process-local AgentStateTable. Removed together with `0x1004`.
-    PrecompileResult result{
-        .status_code = EVMC_PRECOMPILE_FAILURE,
-        .obuf = nullptr,
-        .output_size = 0,
-    };
-    if (state.get_code_hash(meritium::AGENT_REGISTRY_ADDRESS) != NULL_HASH) {
-        StateAgentStorageReader reader{state};
-        result = meritium::agent_execute(input, reader);
-    }
-    else {
-        result = meritium::agent_execute(input);
-    }
+    StateAgentStorageReader reader{state};
+    PrecompileResult const result = meritium::agent_execute(input, reader);
 
     if (MONAD_UNLIKELY(result.status_code != EVMC_SUCCESS)) {
         return evmc::Result{evmc_result{

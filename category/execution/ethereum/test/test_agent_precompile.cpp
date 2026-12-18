@@ -24,7 +24,6 @@
 #include <category/core/bytes.hpp>
 #include <category/core/int.hpp>
 #include <category/core/keccak.hpp>
-#include <category/execution/ethereum/agent_state.hpp>
 #include <category/execution/ethereum/precompiles.hpp>
 #include <category/execution/ethereum/precompiles_agent.hpp>
 #include <category/vm/evm/traits.hpp>
@@ -426,17 +425,6 @@ TEST(AgentPrecompile, ExecuteUnknownSelectorFails)
     auto const input = make_input(0xDEADBEEF, 2 * ABI_WORD);
     auto const result = execute_with_empty_registry(input);
     EXPECT_EQ(result.status_code, EVMC_PRECOMPILE_FAILURE);
-}
-
-TEST(AgentPrecompile, LegacyTablePathWithoutScopedContextFails)
-{
-    // Transitional path (no AgentRegistry bytecode): still backed by
-    // AgentStateTable and still fails loudly when no table is bound.
-    auto const input = make_input(SELECTOR_GET_AGENT_ID, ABI_WORD);
-    auto const result = monad::meritium::agent_execute(input);
-    EXPECT_EQ(result.status_code, EVMC_PRECOMPILE_FAILURE);
-    EXPECT_EQ(result.obuf, nullptr);
-    EXPECT_EQ(result.output_size, 0u);
 }
 
 // ============================================================================

@@ -12,7 +12,6 @@
 #include <category/core/bytes.hpp>
 #include <category/core/int.hpp>
 #include <category/core/keccak.hpp>
-#include <category/execution/ethereum/agent_state.hpp>
 #include <category/execution/ethereum/core/address.hpp>
 
 #include <intx/intx.hpp>
@@ -363,84 +362,6 @@ PrecompileResult agent_execute(
                 reader.read_storage(
                     AGENT_REGISTRY_ADDRESS,
                     add_offset(base, AGENT_INFO_OFFSET_REPUTATION))));
-        }
-
-        default:
-            return PrecompileResult::failure();
-    }
-}
-
-// TRANSITIONAL — see the header. Deleted together with `0x1004`.
-PrecompileResult agent_execute(byte_string_view const input)
-{
-    if (input.size() < SELECTOR_BYTES) {
-        return PrecompileResult::failure();
-    }
-
-    uint32_t const selector = read_selector(input);
-    auto const *const table = AgentStateTable::try_current();
-    if (MONAD_UNLIKELY(table == nullptr)) {
-        return PrecompileResult::failure();
-    }
-
-    switch (selector) {
-        case SELECTOR_VERIFY_AGENT: {
-            if (input.size() < INPUT_VERIFY_AGENT) {
-                return PrecompileResult::failure();
-            }
-            auto const agent_id = read_bytes32_abi(input, SELECTOR_BYTES);
-            auto const wallet =
-                read_address_abi(input, SELECTOR_BYTES + ABI_WORD);
-            return make_bool_result(table->verify_binding(agent_id, wallet));
-        }
-
-        case SELECTOR_GET_AGENT_ID: {
-            if (input.size() < INPUT_SINGLE_ARG) {
-                return PrecompileResult::failure();
-            }
-            auto const wallet = read_address_abi(input, SELECTOR_BYTES);
-            if (auto const rec = table->find_by_wallet(wallet); rec) {
-                return make_bytes32_result(rec->agent_id);
-            }
-            return make_zero_result();
-        }
-
-        case SELECTOR_GET_WALLET: {
-            if (input.size() < INPUT_SINGLE_ARG) {
-                return PrecompileResult::failure();
-            }
-            auto const agent_id = read_bytes32_abi(input, SELECTOR_BYTES);
-            if (auto const rec = table->find_by_id(agent_id); rec) {
-                return make_address_result(rec->wallet);
-            }
-            return make_zero_result();
-        }
-
-        case SELECTOR_IS_REGISTERED: {
-            if (input.size() < INPUT_SINGLE_ARG) {
-                return PrecompileResult::failure();
-            }
-            auto const agent_id = read_bytes32_abi(input, SELECTOR_BYTES);
-            return make_bool_result(table->find_by_id(agent_id).has_value());
-        }
-
-        case SELECTOR_GET_AGENT_TIER: {
-            if (input.size() < INPUT_SINGLE_ARG) {
-                return PrecompileResult::failure();
-            }
-            auto const agent_id = read_bytes32_abi(input, SELECTOR_BYTES);
-            auto const rec = table->find_by_id(agent_id);
-            return make_uint_result<uint8_t>(
-                rec ? static_cast<uint8_t>(rec->tier) : 0);
-        }
-
-        case SELECTOR_GET_REPUTATION: {
-            if (input.size() < INPUT_SINGLE_ARG) {
-                return PrecompileResult::failure();
-            }
-            auto const agent_id = read_bytes32_abi(input, SELECTOR_BYTES);
-            auto const rec = table->find_by_id(agent_id);
-            return make_uint_result<uint16_t>(rec ? rec->reputation : 0);
         }
 
         default:

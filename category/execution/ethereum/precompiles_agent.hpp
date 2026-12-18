@@ -54,14 +54,8 @@
 //   * a `registerAgent` / `setReputation` earlier in the *same* block is
 //     visible, because `State::get_storage` resolves the recent version
 //     stack (`state3/state.cpp:257`);
-//   * cost is one to three `SLOAD`s per lookup instead of a table hit, which
-//     the per-selector gas constants already cover.
-//
-// TRANSITIONAL: `agent_execute(byte_string_view)` keeps the old table-backed
-// behaviour and is only reachable while `AGENT_REGISTRY_ADDRESS` holds no
-// code. The devnet fixture (`[meritium].registrations_enabled`) still relies
-// on it. It is deleted together with `0x1004`; see M-13 in
-// deploy/MAINNET_BLOCKERS.md.
+//   * cost is one to three `SLOAD`s per lookup instead of a table hit; the
+//     per-selector gas constants are being re-priced to cover it (M-13).
 
 MONAD_NAMESPACE_BEGIN
 
@@ -108,9 +102,7 @@ inline constexpr Address AGENT_REGISTRY_ADDRESS{
                   0x02}}};
 
 // AgentRegistry.sol storage layout. `deploy/scripts/check-agent-registry-layout.sh`
-// re-derives these from `forge inspect … storageLayout` and fails if they drift;
-// `check-agent-registration-abi.sh` pins the 0x1004 calldata against the same
-// layout. Keep both in sync with `chain/meritium-node/src/agent_registration_oracle.rs`.
+// re-derives these from `forge inspect … storageLayout` and fails if they drift.
 inline constexpr uint64_t AGENT_REGISTRY_SLOT_AGENTS = 1;
 inline constexpr uint64_t AGENT_REGISTRY_SLOT_WALLET_TO_AGENT = 2;
 
@@ -187,11 +179,6 @@ uint64_t agent_gas_cost(byte_string_view input);
 // Ownership note: on success the returned `obuf` is `malloc`-allocated and
 // freed by the EVM host, matching the convention used by `identity_execute`.
 PrecompileResult agent_execute(byte_string_view input, AgentStorageReader &reader);
-
-// TRANSITIONAL, deleted with `0x1004`: answers from the process-local
-// `AgentStateTable` replica. Only used while `AGENT_REGISTRY_ADDRESS` holds no
-// code (devnet static fixture).
-PrecompileResult agent_execute(byte_string_view input);
 
 } // namespace meritium
 
