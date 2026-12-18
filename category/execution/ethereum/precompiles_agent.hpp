@@ -54,8 +54,9 @@
 //   * a `registerAgent` / `setReputation` earlier in the *same* block is
 //     visible, because `State::get_storage` resolves the recent version
 //     stack (`state3/state.cpp:257`);
-//   * cost is one to three `SLOAD`s per lookup instead of a table hit; the
-//     per-selector gas constants are being re-priced to cover it (M-13).
+//   * cost is one or two `SLOAD`s per lookup instead of a table hit; the
+//     per-selector gas constants cover that (4700 for two-slot selectors,
+//     2600 for `isRegistered`).
 
 MONAD_NAMESPACE_BEGIN
 
@@ -122,16 +123,18 @@ inline constexpr size_t AGENT_IS_ACTIVE_BYTE = 23;
 
 // Gas costs — mirror of `chain/precompile/gas.rs`.
 //
-// KNOWN GAP (tracked in M-13): these were priced for `AgentStateTable` hits.
-// Reading contract storage now costs one cold `SLOAD` (2100) per slot and up
-// to two slots per lookup, so a 2600-gas selector is charged ~62% of the work
-// it causes. That is a bounded discount, not a DoS vector, but the numbers
-// must be re-priced before mainnet. Changing them here alone would silently
-// diverge from `chain/precompile/gas.rs`, which pins them as literals.
-inline constexpr uint64_t AGENT_VERIFY_GAS = 3'000;
-inline constexpr uint64_t AGENT_LOOKUP_GAS = 2'600;
-inline constexpr uint64_t AGENT_TIER_GAS = 2'600;
-inline constexpr uint64_t AGENT_REPUTATION_GAS = 2'600;
+// Priced for direct `AgentRegistry` storage reads (option D): each cold
+// `SLOAD` costs 2100 (EIP-2929) and every selector except `isRegistered`
+// reads at most two slots (1-2 for verifyAgent/getAgentId, 2 for
+// getWallet/getAgentTier/getReputation). Two-SLOAD selectors therefore charge
+// 2 * 2100 + 500 overhead = 4700; `isRegistered` reads only the registration
+// slot and charges 2100 + 500 = 2600. Changing these here alone would
+// silently diverge from `chain/precompile/gas.rs`, which pins them as
+// literals (also asserted by `GasConstantsMatchRust`).
+inline constexpr uint64_t AGENT_VERIFY_GAS = 4'700;
+inline constexpr uint64_t AGENT_LOOKUP_GAS = 4'700;
+inline constexpr uint64_t AGENT_TIER_GAS = 4'700;
+inline constexpr uint64_t AGENT_REPUTATION_GAS = 4'700;
 inline constexpr uint64_t AGENT_IS_REGISTERED_GAS = 2'600;
 inline constexpr uint64_t AGENT_INVALID_SELECTOR_GAS = 500;
 

@@ -483,11 +483,12 @@ TEST(AgentPrecompile, SelectorConstantsMatchRust)
 
 TEST(AgentPrecompile, GasConstantsMatchRust)
 {
-    // Rust: chain/precompile/gas.rs
-    EXPECT_EQ(AGENT_VERIFY_GAS, 3'000u);
-    EXPECT_EQ(AGENT_LOOKUP_GAS, 2'600u);
-    EXPECT_EQ(AGENT_TIER_GAS, 2'600u);
-    EXPECT_EQ(AGENT_REPUTATION_GAS, 2'600u);
+    // Rust: chain/precompile/gas.rs. Two cold SLOADs (2 * 2100) + 500
+    // overhead for two-slot selectors; one cold SLOAD + 500 for isRegistered.
+    EXPECT_EQ(AGENT_VERIFY_GAS, 4'700u);
+    EXPECT_EQ(AGENT_LOOKUP_GAS, 4'700u);
+    EXPECT_EQ(AGENT_TIER_GAS, 4'700u);
+    EXPECT_EQ(AGENT_REPUTATION_GAS, 4'700u);
     EXPECT_EQ(AGENT_IS_REGISTERED_GAS, 2'600u);
 }
 
