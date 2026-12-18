@@ -325,7 +325,7 @@ TEST(AgentPrecompile, StateBackedReadOfUndeployedRegistryDoesNotAbort)
         .gas = 100'000,
         .input_data = input.data(),
         .input_size = input.size(),
-        .code_address = AGENT_PRECOMPILE_ADDRESS};
+        .code_address = Address{AGENT_PRECOMPILE_ADDRESS}};
     NoopCallTracer call_tracer{};
     evmc::Result const result =
         monad::check_call_precompile<MonadNextTraits>(state, call_tracer, msg)
