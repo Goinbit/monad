@@ -24,8 +24,14 @@
 #include <category/core/bytes.hpp>
 #include <category/core/int.hpp>
 #include <category/core/keccak.hpp>
+#include <category/execution/ethereum/db/trie_db.hpp>
+#include <category/execution/ethereum/db/util.hpp>
 #include <category/execution/ethereum/precompiles.hpp>
 #include <category/execution/ethereum/precompiles_agent.hpp>
+#include <category/execution/ethereum/state2/block_state.hpp>
+#include <category/execution/ethereum/state3/state.hpp>
+#include <category/execution/ethereum/trace/call_tracer.hpp>
+#include <category/mpt/db.hpp>
 #include <category/vm/evm/traits.hpp>
 
 #include <evmc/evmc.h>
@@ -296,6 +302,39 @@ TEST(AgentPrecompile, RegisteredAtProtocolAddress)
         EXPECT_EQ(result.obuf[i], 0);
     }
     free_output(result);
+}
+
+TEST(AgentPrecompile, StateBackedReadOfUndeployedRegistryDoesNotAbort)
+{
+    // Regression: the 0x0101 precompile reads `AGENT_REGISTRY_ADDRESS` through
+    // `State::get_storage`, which asserts the account is already cached and
+    // exists. On an empty chain the account was never loaded (the caller only
+    // touches 0x0101), so this used to abort the node with
+    // `Assertion 'it2 != original_.end()' failed`. Must answer the zero word.
+    using MonadNextTraits = monad::MonadTraits<MONAD_NEXT>;
+    InMemoryMachine machine;
+    mpt::Db db{machine};
+    TrieDb tdb{db};
+    vm::VM vm;
+    meritium::AgentStateTable bs_agent_state_table{};
+    BlockState bs{tdb, vm, bs_agent_state_table};
+    State state{bs, Incarnation{0, 0}};
+
+    auto const input = make_input(SELECTOR_GET_AGENT_ID, ABI_WORD);
+    evmc_message const msg = {
+        .gas = 100'000,
+        .input_data = input.data(),
+        .input_size = input.size(),
+        .code_address = AGENT_PRECOMPILE_ADDRESS};
+    NoopCallTracer call_tracer{};
+    evmc::Result const result =
+        monad::check_call_precompile<MonadNextTraits>(state, call_tracer, msg)
+            .value();
+    ASSERT_EQ(result.status_code, EVMC_SUCCESS);
+    ASSERT_EQ(result.output_size, ABI_WORD);
+    for (size_t i = 0; i < ABI_WORD; ++i) {
+        EXPECT_EQ(result.output_data[i], 0);
+    }
 }
 
 // ============================================================================

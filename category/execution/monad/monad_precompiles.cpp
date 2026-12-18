@@ -45,6 +45,14 @@ public:
     bytes32_t
     read_storage(Address const &account, bytes32_t const &key) override
     {
+        // `State::get_storage` asserts that the account is already cached in
+        // `original_` and that it exists. A caller of the precompile never
+        // touches `AGENT_REGISTRY_ADDRESS`, and on an empty chain there is no
+        // contract there yet, so prime the read-only cache first and answer
+        // the empty-storage zero word for a non-existent account.
+        if (!state_.account_exists(account)) {
+            return bytes32_t{};
+        }
         return state_.get_storage(account, key);
     }
 };
